@@ -1,7 +1,8 @@
 # Prepares signing of Windows binaries with the Bitfocus code signing key held in Google Cloud KMS.
 #
 # After this step, sign a file with:
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $env:BF_CODESIGN_SCRIPT <file> -Description "<product name>"
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $env:BF_CODESIGN_SCRIPT <file> -Description "<product name>" [-Force]
+# Files that already have a valid signature are skipped unless -Force is passed.
 # The step running that command must have BF_CODESIGN_ACCESS_TOKEN set to the access-token output of this action.
 # The token is deliberately not exported to the job environment, so only the steps that need it can see it.
 name: "Setup Windows code signing"

@@ -1,7 +1,10 @@
 # Signs a Windows binary with the Bitfocus code signing key in Google Cloud KMS.
 # The setup-windows-codesign action must have run first, and BF_CODESIGN_ACCESS_TOKEN must be set.
 #
-# Usage: sign.ps1 <file> -Description "<product name>"
+# Usage: sign.ps1 <file> -Description "<product name>" [-Force]
+#
+# Files that already carry a valid signature (ours or anyone else's) are skipped.
+# Pass -Force to sign them anyway, replacing the existing signature.
 param(
 	[Parameter(Mandatory = $true, Position = 0)]
 	[string]$Path,
@@ -9,7 +12,9 @@ param(
 	[Parameter(Mandatory = $true)]
 	[string]$Description,
 
-	[string]$Url = 'https://bitfocus.io'
+	[string]$Url = 'https://bitfocus.io',
+
+	[switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +23,15 @@ foreach ($Name in 'BF_CODESIGN_JAVA', 'BF_CODESIGN_JSIGN_JAR', 'BF_CODESIGN_CERT
 	if (-not [Environment]::GetEnvironmentVariable($Name)) { throw "$Name variable is not set" }
 }
 if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "File to sign does not exist: $Path" }
+
+$Existing = Get-AuthenticodeSignature -LiteralPath $Path
+if ($Existing.Status -eq 'Valid' -and -not $Force) {
+	Write-Host "Skipping $Path, already signed by $($Existing.SignerCertificate.Subject)"
+	exit 0
+}
+
+$ExtraArgs = @()
+if ($Force) { $ExtraArgs += '--replace' }
 
 & $env:BF_CODESIGN_JAVA -jar $env:BF_CODESIGN_JSIGN_JAR `
 	--storetype GOOGLECLOUD `
@@ -30,6 +44,7 @@ if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "File to sign do
 	--tsaurl 'http://timestamp.digicert.com,http://timestamp.sectigo.com' `
 	--name $Description `
 	--url $Url `
+	@ExtraArgs `
 	$Path
 if ($LASTEXITCODE -ne 0) { throw "jsign failed with exit code $LASTEXITCODE" }
 
