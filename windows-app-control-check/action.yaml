@@ -1,0 +1,31 @@
+# Fails if Windows App Control logged that it would have blocked code under a folder, after the app there was launched
+# under the policy from windows-app-control-audit.
+name: "Windows App Control check"
+description: "Fail if App Control audit events name files under a folder"
+inputs:
+  path:
+    description: "Folder of the installed app, as given to windows-app-control-audit"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Check App Control events
+      shell: pwsh
+      env:
+        APP_PATH: ${{ inputs.path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        if ($env:RUNNER_OS -ne 'Windows') { throw 'windows-app-control-check only supports Windows runners' }
+        # Events name device paths (\Device\HarddiskVolume3\app\...), so match without the drive letter
+        $full = (Resolve-Path -LiteralPath $env:APP_PATH).Path.TrimEnd('\')
+        $needle = [regex]::Escape($full.Substring((Split-Path -Qualifier $full).Length) + '\')
+
+        # 3076: would have been blocked by the audit policy. 3034: did not meet the signing level (audit)
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3076, 3034 } -ErrorAction SilentlyContinue |
+          Where-Object { $_.Message -match $needle })
+        if ($events.Count) {
+          $events | ForEach-Object { Write-Host "::error::$($_.Id): $($_.Message)" }
+          throw "App Control would block $($events.Count) loads from $full"
+        }
+        Write-Host "No App Control audit events for $full"

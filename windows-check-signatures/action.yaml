@@ -1,0 +1,43 @@
+# Checks that every Windows binary (.exe, .dll, .node) under a folder, such as an installed app, has a valid Authenticode
+# signature, and logs who signed each one. Fails listing any that do not.
+#
+# Windows Smart App Control and App Control for Business block unsigned native code, so an unsigned binary in a release
+# can stop the app from starting on machines which use them.
+name: "Check Windows signatures"
+description: "Fail if any .exe, .dll or .node file under a folder lacks a valid Authenticode signature"
+inputs:
+  path:
+    description: "Folder to check, recursively"
+    required: true
+  exclude:
+    description: "File names (one per line) to skip, for files which are deliberately left unsigned"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Check signatures
+      shell: pwsh
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        CHECK_EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        if ($env:RUNNER_OS -ne 'Windows') { throw 'windows-check-signatures only supports Windows runners' }
+        $exclude = @($env:CHECK_EXCLUDE -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+        $signatures = Get-ChildItem -LiteralPath $env:CHECK_PATH -Recurse -File -Include *.exe, *.dll, *.node |
+          Where-Object { $exclude -notcontains $_.Name } |
+          Get-AuthenticodeSignature
+        if (-not $signatures) { throw "No binaries found in $env:CHECK_PATH" }
+
+        Write-Host "Checked $(@($signatures).Count) binaries. Signed by:"
+        $signatures | Where-Object { $_.Status -eq 'Valid' } | Group-Object { $_.SignerCertificate.Subject } |
+          ForEach-Object { "  $($_.Count) x $($_.Name)" }
+
+        $invalid = @($signatures | Where-Object { $_.Status -ne 'Valid' })
+        if ($invalid.Count) {
+          $invalid | ForEach-Object { Write-Host "::error::$($_.Status): $($_.Path)" }
+          throw "$($invalid.Count) binaries are not validly signed"
+        }

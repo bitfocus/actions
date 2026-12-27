@@ -1,0 +1,51 @@
+# Applies a Windows App Control for Business policy in audit mode, so that launching an app afterwards logs any code
+# Windows would refuse to load, without blocking anything. Check the log with windows-app-control-check.
+#
+# The policy is Windows' own default (DefaultWindows_Audit.xml) plus a rule for each publisher whose valid signature is
+# on a binary under `path`. So it flags code which is unsigned, or which is loaded from outside the app with a signature
+# nobody vouched for. That matches what Smart App Control requires of an app, whose own policy can't be used on a runner
+# as it only applies while Smart App Control itself is on.
+#
+# Run it after installing the app and before launching it. It needs an elevated runner (as GitHub's Windows runners are).
+name: "Windows App Control audit"
+description: "Apply an App Control for Business audit policy trusting Windows and the publishers of an installed app"
+inputs:
+  path:
+    description: "Folder of the installed app, whose binaries' signers are trusted"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Apply App Control audit policy
+      shell: pwsh
+      env:
+        APP_PATH: ${{ inputs.path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        if ($env:RUNNER_OS -ne 'Windows') { throw 'windows-app-control-audit only supports Windows runners' }
+        $base = "$env:windir\schemas\CodeIntegrity\ExamplePolicies\DefaultWindows_Audit.xml"
+        if (-not (Test-Path -LiteralPath $base)) { throw "$base is missing from this runner image" }
+
+        $workDir = Join-Path $env:RUNNER_TEMP 'windows-app-control-audit'
+        New-Item -ItemType Directory -Force $workDir | Out-Null
+        $xml = Join-Path $workDir 'policy.xml'
+        Copy-Item -LiteralPath $base $xml
+
+        $signers = Get-ChildItem -LiteralPath $env:APP_PATH -Recurse -File -Include *.exe, *.dll, *.node |
+          Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'Valid' } |
+          ForEach-Object { $_.SignerCertificate } | Sort-Object Thumbprint -Unique
+        if (-not $signers) { throw "No validly signed binaries found in $env:APP_PATH" }
+        foreach ($cert in $signers) {
+          $cer = Join-Path $workDir "$($cert.Thumbprint).cer"
+          Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+          Add-SignerRule -FilePath $xml -CertificatePath $cer -User
+          Write-Host "Trusting $($cert.Subject)"
+        }
+
+        $policyId = Set-CIPolicyIdInfo -FilePath $xml -ResetPolicyID -PolicyName 'windows-app-control-audit'
+        $bin = Join-Path $workDir 'policy.cip'
+        ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath $bin | Out-Null
+        $result = citool.exe --update-policy $bin --json | ConvertFrom-Json
+        if ($result.OperationResult -ne 0) { throw "citool failed to apply the policy: $($result | ConvertTo-Json -Compress)" }
+        Write-Host "Applied audit policy $policyId"
