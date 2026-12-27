@@ -1,8 +1,11 @@
 # Prepares signing of Windows binaries with the Bitfocus code signing key held in Google Cloud KMS.
+# Runs on Windows and Linux runners.
 #
-# After this step, sign a file with:
+# After this step, sign a file on Windows with:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $env:BF_CODESIGN_SCRIPT <file> -Description "<product name>" [-Force]
-# Files that already have a valid signature are skipped unless -Force is passed.
+# or on Linux with:
+#   "$BF_CODESIGN_SCRIPT" <file> --description "<product name>" [--force]
+# Files that already have a signature are skipped unless -Force/--force is passed.
 # The step running that command must have BF_CODESIGN_ACCESS_TOKEN set to the access-token output of this action.
 # The token is deliberately not exported to the job environment, so only the steps that need it can see it.
 name: "Setup Windows code signing"
@@ -28,8 +31,8 @@ outputs:
     description: "Short-lived Google Cloud access token for jsign, pass it as BF_CODESIGN_ACCESS_TOKEN"
     value: ${{ steps.auth.outputs.access_token }}
   sign-script:
-    description: "Path of the signing script, also exported as BF_CODESIGN_SCRIPT"
-    value: ${{ github.action_path }}/sign.ps1
+    description: "Path of the signing script (sign.ps1 on Windows, sign.sh elsewhere), also exported as BF_CODESIGN_SCRIPT"
+    value: ${{ runner.os == 'Windows' && format('{0}/sign.ps1', github.action_path) || format('{0}/sign.sh', github.action_path) }}
 runs:
   using: "composite"
   steps:
@@ -37,6 +40,17 @@ runs:
       with:
         distribution: microsoft
         java-version: "21"
+
+    - name: Install osslsigncode
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v osslsigncode >/dev/null; then
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends osslsigncode
+        fi
+        osslsigncode --version | head -n1
 
     - name: Install jsign
       shell: pwsh
@@ -46,12 +60,12 @@ runs:
         CODESIGN_CERTIFICATE: ${{ inputs.certificate }}
         CODESIGN_KMS_KEYRING: ${{ inputs.kms-keyring }}
         CODESIGN_KMS_KEY: ${{ inputs.kms-key }}
-        CODESIGN_SCRIPT: ${{ github.action_path }}/sign.ps1
+        CODESIGN_SCRIPT: ${{ runner.os == 'Windows' && format('{0}/sign.ps1', github.action_path) || format('{0}/sign.sh', github.action_path) }}
       run: |
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
 
-        if ($env:RUNNER_OS -ne 'Windows') { throw 'setup-windows-codesign only supports Windows runners' }
+        if ($env:RUNNER_OS -ne 'Windows' -and $env:RUNNER_OS -ne 'Linux') { throw 'setup-windows-codesign only supports Windows and Linux runners' }
         if (-not $env:CODESIGN_CERTIFICATE) { throw 'The code signing certificate is empty' }
         if (-not $env:CODESIGN_KMS_KEYRING) { throw 'The KMS key ring is empty' }
         if (-not $env:CODESIGN_KMS_KEY) { throw 'The KMS key is empty' }
@@ -64,7 +78,11 @@ runs:
         $Certificate = Join-Path $env:RUNNER_TEMP 'codesign-chain.pem'
         Set-Content -LiteralPath $Certificate -Value $env:CODESIGN_CERTIFICATE -NoNewline
 
-        $Java = Join-Path $env:JAVA_HOME 'bin\java.exe'
+        if ($env:RUNNER_OS -eq 'Windows') {
+          $Java = Join-Path $env:JAVA_HOME 'bin\java.exe'
+        } else {
+          $Java = Join-Path $env:JAVA_HOME 'bin/java'
+        }
 
         "BF_CODESIGN_SCRIPT=$env:CODESIGN_SCRIPT" | Out-File -FilePath $env:GITHUB_ENV -Append
         "BF_CODESIGN_JAVA=$Java" | Out-File -FilePath $env:GITHUB_ENV -Append
