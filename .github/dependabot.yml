@@ -4,3 +4,11 @@ updates:
   directory: "/"
   schedule:
     interval: "weekly"
+- package-ecosystem: "npm"
+  directory: "/codesign-scan"
+  schedule:
+    interval: "weekly"
+  # The scan runs next to package data that will be signed, so only take dependency versions that have been
+  # public for a week, which gives time for a compromised release to be noticed and pulled
+  cooldown:
+    default-days: 7

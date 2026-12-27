@@ -47,7 +47,7 @@ jobs:
   package-module:
     name: Package module
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     permissions:
       packages: read
@@ -426,12 +426,81 @@ jobs:
           echo "::error::Module uses api $API_VERSION on $RUNTIME_TYPE, which is below the minimum supported of api $MIN_API on node$MIN_RUNTIME. Please upgrade the base library and the runtime.type in companion/manifest.json. (The check can be disabled with the skip-module-api-check input)"
           exit 99
 
+      - name: Record native packages
+        # Records which npm package each entry in the build config's prebuilds list came from, so that the
+        # developer portal's Windows code signing scan can match the copied prebuilds against the npm tarballs.
+        # This is only a claim: the scan trusts nothing in it without a hash match.
+        continue-on-error: true
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path"), { createRequire } = require("module");
+            const dir = process.cwd();
+            const req = createRequire(path.join(dir, "package.json"));
+            const configPath = path.join(dir, "build-config.cjs");
+            const config = fs.existsSync(configPath) ? req(configPath) : {};
+            const libs = Array.isArray(config?.prebuilds) ? config.prebuilds : [];
+            const prebuilds = [];
+            for (const lib of libs) {
+              try {
+                // The tools copy <nearest package.json dir of the resolved entry>/prebuilds
+                let srcDir = path.dirname(req.resolve(lib));
+                while (!fs.existsSync(path.join(srcDir, "package.json"))) {
+                  if (path.dirname(srcDir) === srcDir) throw new Error("no package.json found");
+                  srcDir = path.dirname(srcDir);
+                }
+                // The package root is the nearest package.json named after the library
+                let root = srcDir, pkg;
+                for (;;) {
+                  const file = path.join(root, "package.json");
+                  if (fs.existsSync(file)) {
+                    pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+                    if (pkg.name && pkg.version && (lib === pkg.name || lib.startsWith(pkg.name + "/"))) break;
+                  }
+                  if (path.dirname(root) === root) throw new Error("package root not found");
+                  root = path.dirname(root);
+                }
+                const rel = path.relative(root, srcDir).split(path.sep).join("/");
+                prebuilds.push({ name: pkg.name, version: pkg.version, path: path.posix.join(rel, "prebuilds") });
+              } catch (e) {
+                console.log(`::warning::Could not resolve prebuilds package ${lib}: ${String(e.message).split("\n")[0]}`);
+              }
+            }
+            fs.writeFileSync("native-packages.json", JSON.stringify({ prebuilds }, null, 2) + "\n");
+            console.log(JSON.stringify({ prebuilds }, null, 2));
+          '
+
       - name: Upload artifact
         if: ${{ inputs.upload-artifact }}
         uses: actions/upload-artifact@v6
         with:
           name: pkg
-          path: "pkg.tgz"
+          path: |
+            pkg.tgz
+            native-packages.json
+
+      - name: Fetch code signing trusted list
+        # The developer portal runs its own scan before signing
+        if: ${{ !inputs.is-developer-portal }}
+        id: codesign-trusted
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="$RUNNER_TEMP/codesign-trusted.json"
+          curl --fail --silent --show-error --location --retry 3 --max-time 30 -o "$FILE" \
+            https://raw.githubusercontent.com/bitfocus/companion-bundled-modules/main/tools/codesign/trusted.json
+          echo "file=$FILE" >> $GITHUB_OUTPUT
+
+      - name: Check Windows binaries for code signing
+        # Fails the same way the developer portal would refuse the package. The portal runs its own scan before signing
+        if: ${{ !inputs.is-developer-portal }}
+        uses: bitfocus/actions/codesign-scan@main
+        with:
+          package-dir: pkg
+          native-packages: native-packages.json
+          trusted: ${{ steps.codesign-trusted.outputs.file }}
+          mode: enforce
+          module-name: ${{ steps.collect-info.outputs.module-name }}
 
       - name: Check module launches
         shell: bash

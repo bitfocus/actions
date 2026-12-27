@@ -1,0 +1,60 @@
+# Checks which Windows PE files in a built Companion module package may be signed with the Bitfocus key.
+# See README.md for the policy.
+#
+# This action installs npm dependencies and processes an untrusted package, so it must run in a job that holds
+# no secrets. The signing job should only act on the `approved` output, after checking each file's hash again.
+#
+# Requires Node.js 20.17 or newer on the PATH.
+name: "Companion module codesign scan"
+description: "Decide which Windows binaries in a Companion module package may be signed"
+inputs:
+  package-dir:
+    description: "Folder containing the module package (the module itself, or a single subfolder with it)"
+    required: true
+  native-packages:
+    description: "Path to the native-packages.json written by the build, mapping the prebuilds folder to npm packages"
+    required: false
+    default: ""
+  trusted:
+    description: "Path to trusted.json (minimum age, trusted packages, overrides). Defaults apply if empty"
+    required: false
+    default: ""
+  mode:
+    description: "warn (report only, never fails on policy or network), sign (list what passes), or enforce (also fail the package if any binary fails)"
+    required: false
+    default: "warn"
+  module-name:
+    description: "Module name, used to match module entries in the allowUnsigned list"
+    required: false
+    default: ""
+outputs:
+  has-files:
+    description: "'true' when at least one file is approved for signing"
+    value: ${{ steps.scan.outputs.has-files }}
+  approved:
+    description: 'JSON {"files":[{"path","sha256","source"}]}, paths relative to the module root'
+    value: ${{ steps.scan.outputs.approved }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install scan dependencies
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+
+    - name: Scan Windows binaries
+      id: scan
+      shell: bash
+      env:
+        SCAN_PACKAGE_DIR: ${{ inputs.package-dir }}
+        SCAN_NATIVE_PACKAGES: ${{ inputs.native-packages }}
+        SCAN_TRUSTED: ${{ inputs.trusted }}
+        SCAN_MODE: ${{ inputs.mode }}
+        SCAN_MODULE_NAME: ${{ inputs.module-name }}
+        SCAN_SCRIPT: ${{ github.action_path }}/scan.mjs
+      run: |
+        set -euo pipefail
+        ARGS=(--package-dir "$SCAN_PACKAGE_DIR" --mode "$SCAN_MODE" --module-name "$SCAN_MODULE_NAME")
+        if [ -n "$SCAN_NATIVE_PACKAGES" ]; then ARGS+=(--native-packages "$SCAN_NATIVE_PACKAGES"); fi
+        if [ -n "$SCAN_TRUSTED" ]; then ARGS+=(--trusted "$SCAN_TRUSTED"); fi
+        node "$SCAN_SCRIPT" "${ARGS[@]}"

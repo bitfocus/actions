@@ -1,0 +1,11 @@
+{
+  "name": "codesign-scan",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.17"
+  },
+  "dependencies": {
+    "sigstore": "5.0.3"
+  }
+}
