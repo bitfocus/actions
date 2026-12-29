@@ -96,9 +96,14 @@ fi
 	"${EXTRA_ARGS[@]}" \
 	"$FILE"
 
-# Get-AuthenticodeSignature only exists on Windows, so check the result with osslsigncode against the system roots
+# Get-AuthenticodeSignature only exists on Windows, so check the result with osslsigncode against the system roots.
+# The system bundle only has TLS roots, so add the code signing root that Windows trusts directly.
+# Without it, OpenSSL follows the R46 cross-certificate to AAA Certificate Services, which is no longer in the bundle.
+# Sectigo Public Code Signing Root R46, SHA-256 7E76260AE69A55D3F060B0FD18B2A8C01443C87B60791030C9FA0B0585101A38
 CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
-if ! VERIFY_OUTPUT="$(osslsigncode verify -in "$FILE" -CAfile "$CA_BUNDLE" -TSA-CAfile "$CA_BUNDLE" 2>&1)"; then
+CODESIGN_ROOT="$(dirname "${BASH_SOURCE[0]}")/sectigo-public-code-signing-root-r46.pem"
+cat "$CA_BUNDLE" "$CODESIGN_ROOT" >"$SIG_TMP/ca.pem"
+if ! VERIFY_OUTPUT="$(osslsigncode verify -in "$FILE" -CAfile "$SIG_TMP/ca.pem" -TSA-CAfile "$CA_BUNDLE" 2>&1)"; then
 	echo "$VERIFY_OUTPUT" >&2
 	echo "Signature of $FILE is not valid" >&2
 	exit 1
